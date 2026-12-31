@@ -32,23 +32,25 @@ import {
 export const AdminDashboard = () => {
   const { books, borrowings, members, demandPredictions, acquisitionAdvice, approveBorrow, rejectBorrow } = useLibrary();
 
-  // Metrics
+  // Metrics (real-time from Firestore)
   const totalBooks = books.length;
+  const availableCopies = books.reduce((sum, book) => sum + (Number(book.availableCopies) || 0), 0);
   const totalMembers = members.length;
+  const activeMembersCount = members.filter((m) => m.status === 'Active').length;
   const borrowedBooks = borrowings.filter((br) => br.status === 'approved').length;
   const overdueBooks = borrowings.filter((br) => br.status === 'overdue').length;
   const pendingRequests = borrowings.filter((br) => br.status === 'pending');
 
-  // Chart 1: Borrowing Activity (Weekly Trends)
-  const activityData = [
-    { day: 'Mon', borrowed: 4, returned: 2 },
-    { day: 'Tue', borrowed: 7, returned: 5 },
-    { day: 'Wed', borrowed: 5, returned: 3 },
-    { day: 'Thu', borrowed: 9, returned: 6 },
-    { day: 'Fri', borrowed: 11, returned: 8 },
-    { day: 'Sat', borrowed: 14, returned: 10 },
-    { day: 'Sun', borrowed: 6, returned: 4 }
-  ];
+  // Chart 1: Borrowing Activity (Real Last 7 Days from Firestore borrowings)
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const activityData = Array.from({ length: 7 }, (_, offset) => {
+    const d = new Date();
+    d.setDate(d.getDate() - (6 - offset));
+    const iso = d.toISOString().slice(0, 10);
+    const borrowed = borrowings.filter((br) => (br.borrowDate || br.requestDate) === iso).length;
+    const returned = borrowings.filter((br) => br.returnDate === iso).length;
+    return { day: dayNames[d.getDay()], borrowed, returned };
+  });
 
   // Chart 2: Category Distribution
   const categoryCounts = books.reduce((acc, book) => {
@@ -101,14 +103,14 @@ export const AdminDashboard = () => {
           title="Total Catalog Books"
           value={totalBooks}
           icon={BookOpen}
-          change="+4 this month"
+          change={`${availableCopies} copies available`}
           color="brand"
         />
         <StatCard
           title="Active Members"
           value={totalMembers}
           icon={Users}
-          change="+12% growth"
+          change={`${activeMembersCount} active`}
           color="emerald"
         />
         <StatCard

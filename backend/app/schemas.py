@@ -96,3 +96,13 @@ class DuplicateCheckRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     author: str = Field(default="", max_length=150)
     description: str = Field(default="", max_length=4000)
+
+
+class ChatMessage(BaseModel):
+    sender: str = Field(default="user", max_length=20)
+    text: str = Field(default="", max_length=2000)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    history: list[ChatMessage] = Field(default_factory=list)

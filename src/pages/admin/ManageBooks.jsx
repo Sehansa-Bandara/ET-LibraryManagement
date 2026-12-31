@@ -147,13 +147,13 @@ export const ManageBooks = () => {
     if (!editingBook && !allowDuplicate) {
       try {
         const matches = await checkDuplicates(payload);
-        if (matches.length) {
+        if (matches && matches.length > 0) {
           setDuplicateMatches(matches);
           setIsSaving(false);
           return;
         }
-      } catch {
-        // The server will still validate the eventual create request.
+      } catch (err) {
+        console.error('Duplicate check failed:', err);
       }
     }
     const result = editingBook
@@ -329,7 +329,13 @@ export const ManageBooks = () => {
               <input
                 type="text"
                 value={formData.title}
-                onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+                onChange={(e) => {
+                  setFormData({ ...formData, title: e.target.value });
+                  if (duplicateMatches.length > 0 || allowDuplicate) {
+                    setDuplicateMatches([]);
+                    setAllowDuplicate(false);
+                  }
+                }}
                 placeholder="e.g. Madol Doova or The Colombo Tech Playbook"
                 className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
               />
@@ -337,10 +343,33 @@ export const ManageBooks = () => {
             </div>
 
             {duplicateMatches.length > 0 && (
-              <div className="sm:col-span-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                <p className="font-bold">Potential duplicate detected</p>
-                <p className="mt-1">Similar catalogue title: {duplicateMatches[0].title} by {duplicateMatches[0].author} ({duplicateMatches[0].similarity}% similar).</p>
-                <button type="button" onClick={() => setAllowDuplicate(true)} className="mt-2 font-bold underline">Keep this as a separate edition and create it anyway</button>
+              <div className="sm:col-span-2 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-2">
+                <div className="flex items-center gap-1.5 font-bold text-amber-900">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Potential duplicate detected by NLP TF-IDF Detector</span>
+                </div>
+                <ul className="space-y-1 pl-5 list-disc text-amber-900">
+                  {duplicateMatches.slice(0, 3).map((match) => (
+                    <li key={match.bookId}>
+                      <span className="font-semibold">{match.title}</span> by {match.author}{' '}
+                      <span className="font-bold text-amber-700">({match.similarity}% similar)</span>
+                    </li>
+                  ))}
+                </ul>
+                {allowDuplicate ? (
+                  <p className="text-[11px] font-semibold text-emerald-700 flex items-center gap-1">
+                    <CheckCircle className="w-3.5 h-3.5" />
+                    Override enabled — click &ldquo;Create Book Entry&rdquo; again to save as a separate edition.
+                  </p>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAllowDuplicate(true)}
+                    className="font-bold underline text-amber-900 hover:text-amber-700 cursor-pointer"
+                  >
+                    Keep this as a separate edition and create it anyway
+                  </button>
+                )}
               </div>
             )}
 

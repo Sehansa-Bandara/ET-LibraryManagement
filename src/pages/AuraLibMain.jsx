@@ -1403,8 +1403,30 @@ const ArchitecturalLibraryCanvas = ({
 const BookDetailModal = ({ book, onClose, onReserveBook, onToggleSaved, isSaved, currentUser }) => {
   const [tilt, setTilt] = useState({ rx: 0, ry: -16 });
   const [showExcerpt, setShowExcerpt] = useState(false);
+  const [aiSummary, setAiSummary] = useState('');
+  const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
+  const [aiSummaryError, setAiSummaryError] = useState('');
+
+  useEffect(() => {
+    setAiSummary(book?.geminiSummary || '');
+    setAiSummaryError('');
+    setAiSummaryLoading(false);
+  }, [book?.id, book?.geminiSummary]);
 
   if (!book) return null;
+
+  const handleGenerateAiSummary = async () => {
+    setAiSummaryLoading(true);
+    setAiSummaryError('');
+    try {
+      const res = await apiRequest(`/books/${book.id}/ai-summary`, { method: 'POST' });
+      setAiSummary(res.summary);
+    } catch (err) {
+      setAiSummaryError(getApiError(err));
+    } finally {
+      setAiSummaryLoading(false);
+    }
+  };
 
   const coverUrl = generateBookCoverDataURL(book);
   const isAvailable = Number(book.availableCopies) > 0;
@@ -1526,6 +1548,38 @@ const BookDetailModal = ({ book, onClose, onReserveBook, onToggleSaved, isSaved,
               </blockquote>
             ) : (
               <p className="text-sm text-[#3A261A] leading-relaxed">{book.synopsis}</p>
+            )}
+          </div>
+
+          {/* Google Gemini AI Reader Briefing */}
+          <div className="p-4 rounded-xl bg-[#231710]/5 border border-[#C5A368]/35 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-mono-code uppercase tracking-wider text-[#234233] flex items-center gap-1.5 font-semibold">
+                <Sparkles className="w-3.5 h-3.5 text-[#C5A368]" />
+                Gemini AI Reader Briefing
+              </span>
+              {!aiSummary && (
+                <button
+                  type="button"
+                  onClick={handleGenerateAiSummary}
+                  disabled={aiSummaryLoading}
+                  className="px-3 py-1 rounded-lg bg-[#231710] hover:bg-[#3A261A] text-[#F7F4EE] text-[11px] font-medium transition-colors disabled:opacity-50"
+                >
+                  {aiSummaryLoading ? 'Generating…' : 'Generate AI Summary'}
+                </button>
+              )}
+            </div>
+            {aiSummaryError && (
+              <p className="text-xs text-rose-700">{aiSummaryError}</p>
+            )}
+            {aiSummary ? (
+              <p className="text-xs text-[#3A261A] whitespace-pre-line leading-relaxed">{aiSummary}</p>
+            ) : (
+              !aiSummaryError && (
+                <p className="text-xs text-[#6E5A4F]">
+                  Click to generate an instant Google Gemini executive takeaway, key themes, and ideal reader profile.
+                </p>
+              )
             )}
           </div>
 
@@ -1883,9 +1937,10 @@ export default function AuraLibMain({ initialTab = 'journey', openAuth = null, o
   const [toastMessage, setToastMessage] = useState(null);
 
   // Recommendations state
-  const [recommendationInterests, setRecommendationInterests] = useState('Tropical Architecture, Vector Systems, Hydraulic Civilizations');
+  const [recommendationInterests, setRecommendationInterests] = useState('');
   const [recommendedBooks, setRecommendedBooks] = useState([]);
   const [loadingRecommendations, setLoadingRecommendations] = useState(false);
+  const [hasLoadedRecommendations, setHasLoadedRecommendations] = useState(false);
 
   // If URL has /books/:id, open inspected book
   useEffect(() => {
@@ -2051,12 +2106,14 @@ export default function AuraLibMain({ initialTab = 'journey', openAuth = null, o
     triggerToast('Study Sanctuary Pod reserved for your session.');
   };
 
-  // AI Recommendations Fetcher
-  const handleFetchRecommendations = async () => {
+  // AI Recommendations Fetcher (Real Backend Hybrid ML: TF-IDF + Collaborative Filtering)
+  const handleFetchRecommendations = useCallback(async (silent = false) => {
     if (!isAuthenticated) {
-      triggerToast('Sign in with a Member card to run personalized hybrid recommendations.');
-      setAuthMode('signin');
-      setAuthModalOpen(true);
+      if (!silent) {
+        triggerToast('Sign in with a Member card to run personalized hybrid recommendations.');
+        setAuthMode('signin');
+        setAuthModalOpen(true);
+      }
       return;
     }
     setLoadingRecommendations(true);
@@ -2072,13 +2129,23 @@ export default function AuraLibMain({ initialTab = 'journey', openAuth = null, o
         body: { interests: interestsArray, limit: 6 }
       });
       setRecommendedBooks(results.map((b, i) => formatBook(b, i)));
-      triggerToast('Generated neural hybrid recommendations based on your research interests.');
+      setHasLoadedRecommendations(true);
+      if (!silent) {
+        triggerToast('Generated hybrid ML recommendations from your borrowing history & interests.');
+      }
     } catch (err) {
-      triggerToast(getApiError(err));
+      if (!silent) triggerToast(getApiError(err));
     } finally {
       setLoadingRecommendations(false);
     }
-  };
+  }, [isAuthenticated, recommendationInterests, getToken, triggerToast]);
+
+  // Auto-load real ML recommendations when authenticated user visits Recommendations tab
+  useEffect(() => {
+    if (activeTab === 'recommendations' && isAuthenticated && !hasLoadedRecommendations && !loadingRecommendations) {
+      handleFetchRecommendations(true);
+    }
+  }, [activeTab, isAuthenticated, hasLoadedRecommendations, loadingRecommendations, handleFetchRecommendations]);
 
   // Filtered & Sorted Catalogue Books
   const filteredBooks = useMemo(() => {
@@ -2103,6 +2170,19 @@ export default function AuraLibMain({ initialTab = 'journey', openAuth = null, o
         return (b.featuredIn3D ? 1 : 0) - (a.featuredIn3D ? 1 : 0);
       });
   }, [formattedBooks, selectedCategory, onlyAvailable, searchQuery, sortBy]);
+
+  // Log settled catalogue searches to Firestore to power the K-Means Smart Book Acquisition Advisor
+  useEffect(() => {
+    const query = searchQuery.trim();
+    if (query.length < 2) return undefined;
+    const timer = window.setTimeout(() => {
+      apiRequest('/search-logs', {
+        method: 'POST',
+        body: { query, resultCount: filteredBooks.length }
+      }).catch(() => {});
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, filteredBooks.length]);
 
   const categoriesList = [
     'All',
@@ -3416,11 +3496,14 @@ export default function AuraLibMain({ initialTab = 'journey', openAuth = null, o
                 type="text"
                 value={recommendationInterests}
                 onChange={(e) => setRecommendationInterests(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleFetchRecommendations(false);
+                }}
                 placeholder="e.g. Tropical Architecture, Neural Systems, Sri Lankan Trade, Quantum Information..."
                 className="flex-1 px-4 py-3.5 rounded-xl bg-white border border-[#C5A368]/50 text-sm text-[#231710] focus:outline-none focus:border-[#231710]"
               />
               <button
-                onClick={handleFetchRecommendations}
+                onClick={() => handleFetchRecommendations(false)}
                 disabled={loadingRecommendations}
                 className="px-6 py-3.5 rounded-xl bg-[#231710] hover:bg-[#3A261A] text-[#F7F4EE] text-sm font-medium flex items-center justify-center gap-2 shadow-md transition-colors disabled:opacity-50"
               >
@@ -3430,9 +3513,45 @@ export default function AuraLibMain({ initialTab = 'journey', openAuth = null, o
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {(recommendedBooks.length > 0 ? recommendedBooks : formattedBooks.slice(0, 6)).map(
-              (book) => {
+          {!isAuthenticated ? (
+            <div className="arch-glass rounded-3xl p-10 text-center space-y-4">
+              <Sparkles className="w-10 h-10 text-[#C5A368] mx-auto" />
+              <h3 className="font-editorial text-3xl font-semibold text-[#231710]">
+                Sign In for Personalized AI Recommendations
+              </h3>
+              <p className="text-sm text-[#6E5A4F] max-w-md mx-auto">
+                Our hybrid ML model combines TF-IDF content matching with collaborative filtering
+                based on your real borrowing history in the database.
+              </p>
+              <button
+                onClick={() => {
+                  setAuthMode('signin');
+                  setAuthModalOpen(true);
+                }}
+                className="px-6 py-3 rounded-xl bg-[#231710] text-[#F7F4EE] text-xs font-medium inline-flex items-center gap-2"
+              >
+                <User className="w-4 h-4 text-[#C5A368]" />
+                <span>Sign In to View Recommendations</span>
+              </button>
+            </div>
+          ) : loadingRecommendations ? (
+            <div className="arch-glass rounded-3xl p-10 text-center space-y-3">
+              <Sparkles className="w-8 h-8 text-[#C5A368] mx-auto animate-pulse" />
+              <p className="font-mono-code text-xs uppercase tracking-widest text-[#6E5A4F]">
+                Computing TF-IDF & Collaborative Similarity Scores...
+              </p>
+            </div>
+          ) : recommendedBooks.length === 0 ? (
+            <div className="arch-glass rounded-3xl p-10 text-center space-y-3">
+              <BookOpen className="w-8 h-8 text-[#C5A368] mx-auto" />
+              <p className="text-sm text-[#3A261A]">
+                Enter topics of interest above or click &ldquo;Generate Recommendations&rdquo; to
+                run the hybrid ML engine against our live catalogue.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {recommendedBooks.map((book) => {
                 const coverUrl = generateBookCoverDataURL(book);
                 return (
                   <div
@@ -3447,7 +3566,7 @@ export default function AuraLibMain({ initialTab = 'journey', openAuth = null, o
                           className="h-40 w-auto object-contain rounded shadow-lg"
                         />
                         <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full bg-[#234233] text-[#F7F4EE] font-mono-code text-[10px]">
-                          {book.matchScore || Math.floor(88 + Math.random() * 11)}% Match
+                          {book.matchScore ?? 0}% Hybrid Match
                         </span>
                       </div>
 
@@ -3461,6 +3580,14 @@ export default function AuraLibMain({ initialTab = 'journey', openAuth = null, o
                       <p className="text-xs text-[#3A261A] mt-2 line-clamp-2 leading-relaxed">
                         {book.reason || book.synopsis}
                       </p>
+                      <div className="mt-3 flex flex-wrap gap-1.5 text-[10px] font-mono-code">
+                        <span className="px-2 py-0.5 rounded-full bg-[#EFECE6] text-[#3A261A] border border-[#C5A368]/30">
+                          Content: {book.contentScore ?? 0}%
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-[#234233]/10 text-[#234233] border border-[#234233]/20">
+                          Similar readers: {book.collaborativeScore ?? 0}%
+                        </span>
+                      </div>
                     </div>
 
                     <div className="pt-3 border-t border-[#C5A368]/30 flex items-center justify-between">
@@ -3480,9 +3607,9 @@ export default function AuraLibMain({ initialTab = 'journey', openAuth = null, o
                     </div>
                   </div>
                 );
-              }
-            )}
-          </div>
+              })}
+            </div>
+          )}
         </section>
       )}
 
