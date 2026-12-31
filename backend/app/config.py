@@ -19,3 +19,7 @@ DEFAULT_BORROW_LIMIT = int(os.getenv("DEFAULT_BORROW_LIMIT", "5"))
 DEFAULT_ADMIN_EMAIL = os.getenv("DEFAULT_ADMIN_EMAIL", "admin@auralib.lk")
 DEFAULT_ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "Admin@123")
 DEFAULT_ADMIN_NAME = os.getenv("DEFAULT_ADMIN_NAME", "AuraLib Administrator")
+
+# Google Gemini LLM API configuration
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()

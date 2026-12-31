@@ -3,3 +3,4 @@ uvicorn[standard]
 firebase-admin
 scikit-learn
 python-dotenv
+google-genai

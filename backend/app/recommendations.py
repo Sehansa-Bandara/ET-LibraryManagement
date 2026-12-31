@@ -22,7 +22,10 @@ def _content_scores(available: list[dict], all_books: list[dict], interests: lis
     profile = " ".join(list(interests) + [_book_text(book) for book in all_books if book.get("id") in borrowed_ids]).strip()
     if not profile:
         return {book["id"]: 0.0 for book in available}
-    matrix = TfidfVectorizer(stop_words="english").fit_transform([_book_text(book) for book in available] + [profile])
+    try:
+        matrix = TfidfVectorizer(stop_words="english").fit_transform([_book_text(book) for book in available] + [profile])
+    except ValueError:
+        return {book["id"]: 0.0 for book in available}
     scores = cosine_similarity(matrix[-1], matrix[:-1]).flatten()
     return {book["id"]: float(score) for book, score in zip(available, scores)}
 
@@ -107,22 +110,52 @@ def predict_demand(books: list[dict], loans: list[dict]) -> list[dict]:
     return sorted(results, key=lambda item: item["predictedMonthlyBorrowings"], reverse=True)
 
 
-def find_duplicates(candidate: dict, books: list[dict], threshold: float = 0.62) -> list[dict]:
-    """NLP duplicate detection using title, author, and description similarity."""
+def _duplicate_text(book: dict) -> str:
+    return " ".join([
+        (book.get("title") or "").strip(),
+        (book.get("author") or "").strip(),
+        (book.get("description") or "").strip(),
+    ]).strip()
+
+
+def find_duplicates(candidate: dict, books: list[dict], threshold: float = 0.45) -> list[dict]:
+    """NLP duplicate detection combining word TF-IDF (title, author, description) and char n-gram TF-IDF on title."""
     if not books:
         return []
-    candidate_text = _book_text(candidate)
-    corpus = [_book_text(book) for book in books] + [candidate_text]
-    try:
-        matrix = TfidfVectorizer(stop_words="english").fit_transform(corpus)
-    except ValueError:
+    candidate_title = (candidate.get("title") or "").strip()
+    candidate_text = _duplicate_text(candidate)
+    if not candidate_text:
         return []
-    similarities = cosine_similarity(matrix[-1], matrix[:-1]).flatten()
+
+    # 1. Word-level TF-IDF across title + author + description
+    word_corpus = [_duplicate_text(book) for book in books] + [candidate_text]
+    try:
+        word_matrix = TfidfVectorizer(stop_words="english").fit_transform(word_corpus)
+        word_sims = cosine_similarity(word_matrix[-1], word_matrix[:-1]).flatten()
+    except ValueError:
+        word_sims = [0.0] * len(books)
+
+    # 2. Character n-gram TF-IDF on titles (catches minor typos, spacing, and partial title overlaps)
+    title_corpus = [(book.get("title") or "").strip() for book in books] + [candidate_title]
+    try:
+        title_matrix = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5)).fit_transform(title_corpus)
+        title_sims = cosine_similarity(title_matrix[-1], title_matrix[:-1]).flatten()
+    except ValueError:
+        title_sims = [0.0] * len(books)
+
     matches = []
-    for book, similarity in zip(books, similarities):
-        title_match = candidate.get("title", "").casefold() == book.get("title", "").casefold()
-        if similarity >= threshold or title_match:
-            matches.append({"bookId": book["id"], "title": book.get("title"), "author": book.get("author"), "similarity": round(float(similarity) * 100)})
+    for book, word_sim, title_sim in zip(books, word_sims, title_sims):
+        existing_title = (book.get("title") or "").strip()
+        exact_title = bool(candidate_title) and candidate_title.casefold() == existing_title.casefold()
+        combined = max(float(word_sim), float(title_sim))
+        if exact_title or combined >= threshold:
+            score = 100 if exact_title else round(combined * 100)
+            matches.append({
+                "bookId": book["id"],
+                "title": book.get("title"),
+                "author": book.get("author"),
+                "similarity": score,
+            })
     return sorted(matches, key=lambda item: item["similarity"], reverse=True)[:5]
 
 

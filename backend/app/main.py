@@ -5,11 +5,12 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from firebase_admin import firestore
 
-from .auth import admin_user, current_user
-from .config import ALLOWED_ORIGINS, DEFAULT_BORROW_LIMIT, LOAN_DURATION_DAYS
+from .auth import admin_user, current_user, optional_user
+from .config import ALLOWED_ORIGINS, DEFAULT_BORROW_LIMIT, GEMINI_MODEL, LOAN_DURATION_DAYS
 from .firebase import ensure_default_admin, get_db
+from .llm import chat_with_librarian, is_gemini_configured, summarize_book
 from .recommendations import acquisition_advice, find_duplicates, predict_demand, recommend
-from .schemas import BookInput, BookUpdate, BorrowRequest, DuplicateCheckRequest, MemberUpdate, RecommendationRequest, RejectRequest, SearchLogInput
+from .schemas import BookInput, BookUpdate, BorrowRequest, ChatRequest, DuplicateCheckRequest, MemberUpdate, RecommendationRequest, RejectRequest, SearchLogInput
 
 app = FastAPI(title="AuraLib API", version="1.0.0", description="Firebase-backed API for the AI Smart Public Library System")
 app.add_middleware(
@@ -312,6 +313,43 @@ def demand_predictions(_: dict = Depends(admin_user)):
 def get_acquisition_advice(_: dict = Depends(admin_user)):
     """ML-assisted purchase suggestions from search demand, availability, and loans."""
     return acquisition_advice(all_documents("search_logs"), all_documents("books"), all_documents("borrowings"))
+
+
+@app.get("/ai/status")
+def ai_status():
+    return {"configured": is_gemini_configured(), "provider": "Google Gemini", "model": GEMINI_MODEL}
+
+
+@app.post("/ai/chat")
+def ai_chat(payload: ChatRequest, user: dict | None = Depends(optional_user)):
+    """RAG-grounded AI Reading Assistant powered by Google Gemini."""
+    books = all_documents("books")
+    settings = library_settings()
+    user_loans = []
+    if user:
+        user_loans = [loan for loan in all_documents("borrowings") if loan.get("memberId") == user["uid"]]
+    return chat_with_librarian(
+        message=payload.message,
+        history=[msg.model_dump() for msg in payload.history],
+        books=books,
+        settings=settings,
+        user=user,
+        user_loans=user_loans,
+    )
+
+
+@app.post("/books/{book_id}/ai-summary")
+def book_ai_summary(book_id: str, refresh: bool = Query(default=False)):
+    """Generate (and cache in Firestore) a Gemini executive summary for a book."""
+    book = document_or_404("books", book_id)
+    if not refresh and book.get("geminiSummary"):
+        return {"bookId": book_id, "summary": book["geminiSummary"], "model": book.get("geminiSummaryModel", GEMINI_MODEL), "cached": True}
+    result = summarize_book(book)
+    get_db().collection("books").document(book_id).update({
+        "geminiSummary": result["summary"],
+        "geminiSummaryModel": result["model"],
+    })
+    return {"bookId": book_id, "summary": result["summary"], "model": result["model"], "cached": False}
 
 
 @app.get("/admin/dashboard")

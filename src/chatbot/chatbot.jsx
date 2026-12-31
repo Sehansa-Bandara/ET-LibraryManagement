@@ -18,12 +18,13 @@ import {
 } from 'lucide-react';
 import { useLibrary } from '../context/LibraryContext';
 import { useAuth } from '../context/AuthContext';
+import { apiRequest } from '../lib/api';
 
 const INITIAL_MESSAGES = [
   {
     id: 'msg-1',
     sender: 'bot',
-    text: "Hello! 👋 I'm your AuraLib LK AI Reading Assistant (Prototype). I can help you discover books from our catalog, map out reading pathways, or check your current borrowing progress. How can I assist you today?",
+    text: "Hello! 👋 I'm your AuraLib LK AI Reading Assistant powered by Google Gemini. I can recommend books from our live catalogue, build reading paths, or check your active loans. How can I help you today?",
     timestamp: 'Just now'
   }
 ];
@@ -41,11 +42,22 @@ export const FloatingChatbot = () => {
   const [messages, setMessages] = useState(INITIAL_MESSAGES);
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [geminiActive, setGeminiActive] = useState(false);
+  const [geminiModel, setGeminiModel] = useState('gemini-3.5-flash-lite');
 
   const { books, borrowings, settings } = useLibrary();
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated, getToken } = useAuth();
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+
+  useEffect(() => {
+    apiRequest('/ai/status')
+      .then((res) => {
+        setGeminiActive(Boolean(res?.configured));
+        if (res?.model) setGeminiModel(res.model);
+      })
+      .catch(() => setGeminiActive(false));
+  }, []);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -211,24 +223,45 @@ export const FloatingChatbot = () => {
     };
   };
 
-  const handleSendMessage = (textToSend) => {
+  const handleSendMessage = async (textToSend) => {
     const messageText = textToSend || input;
-    if (!messageText.trim()) return;
+    if (!messageText.trim() || isTyping) return;
 
+    const trimmed = messageText.trim();
     const userMessage = {
       id: `msg-${Date.now()}`,
       sender: 'user',
-      text: messageText.trim(),
+      text: trimmed,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
+
+    const historyPayload = messages.slice(-8).map((m) => ({
+      sender: m.sender,
+      text: m.text
+    }));
 
     setMessages((prev) => [...prev, userMessage]);
     setInput('');
     setIsTyping(true);
 
-    // Simulate natural AI assistant response delay (450ms)
-    setTimeout(() => {
-      const botReply = generateResponse(messageText);
+    try {
+      const token = isAuthenticated && getToken ? await getToken().catch(() => null) : null;
+      const res = await apiRequest('/ai/chat', {
+        method: 'POST',
+        token: token || undefined,
+        body: { message: trimmed, history: historyPayload }
+      });
+      setGeminiActive(true);
+      const botMessage = {
+        id: `msg-${Date.now() + 1}`,
+        sender: 'bot',
+        text: res.reply,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      };
+      setMessages((prev) => [...prev, botMessage]);
+    } catch {
+      // Graceful fallback to local rule-based assistant if GEMINI_API_KEY is not set yet
+      const botReply = generateResponse(trimmed);
       const botMessage = {
         id: `msg-${Date.now() + 1}`,
         sender: 'bot',
@@ -236,10 +269,10 @@ export const FloatingChatbot = () => {
         actionLink: botReply.actionLink,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
-
       setMessages((prev) => [...prev, botMessage]);
+    } finally {
       setIsTyping(false);
-    }, 450);
+    }
   };
 
   const handleKeyDown = (e) => {
@@ -279,7 +312,9 @@ export const FloatingChatbot = () => {
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
                   </span>
                 </div>
-                <p className="text-[10px] text-indigo-200 font-medium">Prototype Reading Guide • Online</p>
+                <p className="text-[10px] text-indigo-200 font-medium">
+                  {geminiActive ? `Google Gemini (${geminiModel}) • Live` : 'Local Guide • Add GEMINI_API_KEY for LLM'}
+                </p>
               </div>
             </div>
 
